@@ -98,15 +98,46 @@ def read_products(path: Path) -> dict[str, list[float]]:
     return out
 
 
+def _syt_columns(header) -> dict[str, int]:
+    """按列名定位生意通导出列（平台调整过列顺序，不能写死列下标）"""
+    idx: dict[str, int] = {}
+    for i, h in enumerate(header or ()):
+        name = str(h or "").strip()
+        if not name:
+            continue
+        if "商品ID" in name:
+            idx.setdefault("pid", i)
+        elif "退款率" in name:
+            idx.setdefault("rate", i)
+        elif name == "成交金额":
+            idx.setdefault("gmv", i)
+        elif name == "成交件数":
+            idx.setdefault("cnt", i)
+    return idx
+
+
 def read_syt_rates(path: Path, targets: set[str]) -> dict[str, float]:
     wb = load_workbook(path, read_only=True, data_only=True)
     ws = wb.active
+    rows = ws.iter_rows(values_only=True)
+    try:
+        header = next(rows)
+    except StopIteration:
+        wb.close()
+        return {}
+    cols = _syt_columns(header)
+    if "pid" not in cols or "rate" not in cols:
+        wb.close()
+        raise RuntimeError(f"生意通文件列结构异常，缺少商品ID或退款率列: {list(header)}")
+    p_i, r_i = cols["pid"], cols["rate"]
     out: dict[str, float] = {}
-    for row in ws.iter_rows(min_row=2, values_only=True):
-        pid = str(row[0] or "").strip()
+    for row in rows:
+        if row is None or len(row) <= max(p_i, r_i):
+            continue
+        pid = str(row[p_i] or "").strip()
         if pid not in targets:
             continue
-        s = str(row[3] or "").strip().replace("%", "")
+        s = str(row[r_i] or "").strip().replace("%", "")
         try:
             out[pid] = round(float(s) / 100, 6)
         except ValueError:

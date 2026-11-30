@@ -38,7 +38,13 @@ import kx_core as kx
 
 GOODS_LIST = "https://syt.kwaixiaodian.com/zones/goodsManagement/goods_list"
 DOWNLOAD_CENTER = "https://syt.kwaixiaodian.com/zones/syt-download-center/syt-download-record"
-EXPECT_HEADER = ["商品ID", "商品名称", "成交件数", "成交退款率(订单)", "成交金额"]
+EXPECT_HEADER = ["商品ID", "商品名称", "成交金额", "成交件数", "成交退款率(订单)"]
+
+
+def _header_ok(header: list[str]) -> bool:
+    """只校验列名是否齐全，不要求列顺序（平台调整过列顺序）"""
+    got = {str(h).strip() for h in (header or []) if str(h or "").strip()}
+    return set(EXPECT_HEADER) <= got
 RECORD_RE = re.compile(r"商品列表(\d{8}_\d{8})(?:_(\d+))?\.(?:xlsx|xls)")
 TIME_RE = re.compile(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
 
@@ -296,7 +302,7 @@ def verify(path: Path) -> dict:
         "cols": ws.max_column,
         "header": header,
         "sample": body,
-        "header_ok": header == EXPECT_HEADER,
+        "header_ok": _header_ok(header),
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "size": path.stat().st_size,
         "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
