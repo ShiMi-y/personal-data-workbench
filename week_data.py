@@ -211,6 +211,14 @@ def collect(cfg: dict, start: str, end: str, range_start: str, range_end: str,
     targets = {pid for pid, _n in products}
     week_rate = merge_roi.read_syt_rates(syt_week, targets)
     range_rate = merge_roi.read_syt_rates(syt_range, targets)
+    # 生意通导出条数有限，无成交的商品可能被平台截断；成交为 0 时退款率按 0 处理
+    for pid in targets:
+        if pid not in week_rate and week.get(pid, [0.0, 0.0])[1] <= 0:
+            week_rate[pid] = 0.0
+            logger(f"[week] {pid} 在生意通周文件中缺失且周成交为 0，退款率按 0 处理")
+        if pid not in range_rate and range_rows.get(pid, [0.0, 0.0])[1] <= 0:
+            range_rate[pid] = 0.0
+            logger(f"[week] {pid} 在生意通 30 日文件中缺失且成交为 0，退款率按 0 处理")
     missing = targets - set(week_rate) | targets - set(range_rate)
     if missing:
         raise RuntimeError(f"生意通缺少商品退款率: {sorted(missing)}")

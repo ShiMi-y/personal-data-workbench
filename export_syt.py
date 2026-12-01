@@ -119,8 +119,38 @@ def click_cell(page: Page, iso: str) -> bool:
                    if (!td) return false; td.click(); return true; }""", iso))
 
 
+def _date_labels(page: Page) -> tuple[str, str]:
+    """筛选栏当前显示的起止日期（两个 timeLabel span）"""
+    vals = page.evaluate("""() => Array.from(document.querySelectorAll('span[class*="timeLabel"]'))
+        .map(e => (e.innerText || '').trim()).filter(Boolean)""") or []
+    if len(vals) >= 2:
+        return str(vals[0]), str(vals[1])
+    if len(vals) == 1:
+        return str(vals[0]), str(vals[0])
+    return "", ""
+
+
+def _check_window(shown: tuple[str, str], start: date, end: date, mode: str) -> None:
+    """导出前校验筛选日期，避免平台重置日期后导错周期"""
+    if not shown[0] or not shown[1]:
+        raise RuntimeError("读不到日期筛选值，已中止导出")
+    try:
+        s = datetime.strptime(shown[0], "%Y-%m-%d").date()
+        e = datetime.strptime(shown[1], "%Y-%m-%d").date()
+    except ValueError:
+        raise RuntimeError(f"日期筛选值异常: {shown}") from None
+    if mode == "week":
+        if (s, e) != (start, end):
+            raise RuntimeError(f"日期筛选为 {s}~{e}，与预期的上一周 {start}~{end} 不一致，已中止")
+        return
+    span = (e - s).days + 1
+    if span < 20 or abs((e - end).days) > 5:
+        raise RuntimeError(f"日期筛选为 {s}~{e}（{span} 天），与预期的 30 日区间 {start}~{end} 不符，已中止")
+
+
 def pick_week(page: Page, monday: date, logger=print) -> None:
     iso = monday.isoformat()
+    want_end = (monday + timedelta(days=6)).isoformat()
     for attempt in range(1, 4):
         try:
             page.get_by_text("自然周", exact=True).first.click(timeout=8000)
@@ -130,21 +160,29 @@ def pick_week(page: Page, monday: date, logger=print) -> None:
                 if (el) el.click(); }""")
         page.wait_for_timeout(2500)
         close_guide(page, logger)
+        clicked = False
         for _ in range(6):
             if click_cell(page, iso):
-                logger(f"[syt] 已选自然周 {iso}")
-                page.wait_for_timeout(2000)
-                return
+                clicked = True
+                break
             page.evaluate("""() => { const b = document.querySelector(
                 '.ant-picker-dropdown .ant-picker-header-prev-btn'); if (b) b.click(); }""")
             page.wait_for_timeout(1000)
-        logger(f"[syt] 第 {attempt} 次没找到 {iso}，重开日期面板重试")
+        if clicked:
+            page.wait_for_timeout(2500)
+            got = _date_labels(page)
+            if got == (iso, want_end):
+                logger(f"[syt] 已选自然周 {iso}")
+                return
+            logger(f"[syt] 第 {attempt} 次点选后日期为 {got[0]}~{got[1]}，未生效，重试")
+        else:
+            logger(f"[syt] 第 {attempt} 次没找到 {iso}，重开日期面板重试")
         try:
             page.keyboard.press("Escape")
         except Exception:  # noqa: BLE001
             pass
         page.wait_for_timeout(1200)
-    raise RuntimeError(f"周选择器里找不到 {iso}")
+    raise RuntimeError(f"周选择器里找不到 {iso} 或日期未生效")
 
 
 def pick_preset(page: Page, label: str, logger=print) -> None:
@@ -203,10 +241,9 @@ def pick_range(page: Page, start: date, end: date, logger=print) -> None:
         if _ensure_month(page, (start.year, start.month)) and click_cell(page, s_iso):
             page.wait_for_timeout(900)
             if _ensure_month(page, (end.year, end.month)) and click_cell(page, e_iso):
-                page.wait_for_timeout(1600)
-                # 选完后下拉会关闭、输入框被移除，改为读页面顶部筛选栏文本
-                text = page.evaluate("() => (document.body.innerText || '').slice(0, 3000)")
-                if s_iso in text and e_iso in text:
+                page.wait_for_timeout(2200)
+                # 选完后下拉会关闭，改为读筛选栏的两个日期标签
+                if _date_labels(page) == (s_iso, e_iso):
                     logger(f"[syt] 已选自定义区间 {s_iso}~{e_iso}")
                     ok = True
         if ok:
@@ -221,11 +258,13 @@ def pick_range(page: Page, start: date, end: date, logger=print) -> None:
 
 
 def export_direct(page: Page, out_dir: Path, start: date, end: date,
-                  logger=print) -> Path | None:
+                  logger=print, expect: tuple[str, str] | None = None) -> Path | None:
     """点「下载数据」并接住平台直接下发的文件
 
     新版平台是同步导出：点击后接口直接返回下载直链，浏览器立即开始下载；
     旧版平台是异步任务（下载中心轮询），此处返回 None 交给调用方回退处理。
+
+    平台会按当前筛选日期命名文件，先校验日期再落盘，避免日期被重置后静默导错周期。
     """
     try:
         with page.expect_download(timeout=45000) as dl:
@@ -234,11 +273,23 @@ def export_direct(page: Page, out_dir: Path, start: date, end: date,
     except Exception as exc:  # noqa: BLE001
         logger(f"[syt] 点击后未直接产生下载（{type(exc).__name__}），回退下载中心轮询")
         return None
-    suffix = Path(d.suggested_filename).suffix.lower() or ".xls"
+    fname = d.suggested_filename or ""
+    m = re.search(r"(\d{4})(\d{2})(\d{2})_(\d{4})(\d{2})(\d{2})", fname)
+    want = expect or (start.isoformat(), end.isoformat())
+    if m:
+        got = (f"{m.group(1)}-{m.group(2)}-{m.group(3)}", f"{m.group(4)}-{m.group(5)}-{m.group(6)}")
+        if got != tuple(want):
+            try:
+                d.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+            raise RuntimeError(
+                f"平台导出日期为 {got[0]}~{got[1]}，与筛选日期 {want[0]}~{want[1]} 不一致，已中止")
+    suffix = Path(fname).suffix.lower() or ".xls"
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"商品列表{start:%Y%m%d}_{end:%Y%m%d}{suffix}"
     d.save_as(str(path))
-    logger(f"[syt] 已点「下载数据」并直接下载：{d.suggested_filename}（{path.stat().st_size} B）")
+    logger(f"[syt] 已点「下载数据」并直接下载：{fname}（{path.stat().st_size} B）")
     return path
 
 
@@ -369,10 +420,19 @@ def run_one(ctx, dc: Page, mode: str, start: date, end: date, out_dir: Path,
             logger(f"[syt] 自定义区间失败（{exc}），回退「近30日」预设")
             pick_preset(page, "近30日", logger)
     pick_self(page, logger)  # 选日期会触发重渲染，导出前再确认一次
-    path = export_direct(page, out_dir, start, end, logger)
+    shown = _date_labels(page)
+    _check_window(shown, start, end, mode)
+    path = export_direct(page, out_dir, start, end, logger, expect=shown)
     if path is None:
         logger(f"[syt] 任务基线时间={since}")
         path = fetch_new_record(ctx, dc, since, out_dir, timeout_s, logger)
+        m2 = re.search(r"(\d{4})(\d{2})(\d{2})_(\d{4})(\d{2})(\d{2})", path.name)
+        if m2:
+            got = (f"{m2.group(1)}-{m2.group(2)}-{m2.group(3)}",
+                   f"{m2.group(4)}-{m2.group(5)}-{m2.group(6)}")
+            if got != tuple(shown):
+                raise RuntimeError(
+                    f"平台导出日期为 {got[0]}~{got[1]}，与筛选日期 {shown[0]}~{shown[1]} 不一致，已中止")
     page.close()
 
     path = normalize_file(path)
