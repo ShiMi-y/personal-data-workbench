@@ -31,6 +31,7 @@ import kx_core as kx
 
 SHEET_RATE = "退款率"
 SHEET_PROFIT = "盈利"
+SHEET_BASE = "1"          # 保本ROI 参数表，按行与「退款率」表对应
 GROUP_WIDTH = 4          # 退款率表每周期 4 列
 INSERT_AT = 7            # 插在 G 列之前
 
@@ -84,6 +85,31 @@ def detect_periods(ws) -> list[dict]:
     if cur is not None:
         blocks.append({"label": cur, "first": start, "total": last_r})
     return blocks
+
+
+def check_base_alignment(wb, products, logger=log_default, tag: str = "roi") -> list[dict]:
+    """校验「1」表与「退款率」表逐行对应的商品ID
+
+    保本ROI 按下标引用 `'1'!BA{4+i}`，两表行序必须一致。这里只提示、不改引用逻辑：
+    发现 ID 不一致时把两边的商品ID/名称都打出来，方便人工确认是不是同一商品的新旧ID。
+    """
+    if SHEET_BASE not in wb.sheetnames:
+        logger(f"[{tag}] 警告：核算表缺少「{SHEET_BASE}」表，保本ROI 引用可能失效")
+        return []
+    ws = wb[SHEET_BASE]
+    issues: list[dict] = []
+    for i, (pid, name) in enumerate(products):
+        row = 4 + i
+        got = _cell_id(ws.cell(row=row, column=1).value)
+        if got == pid:
+            continue
+        got_name = str(ws.cell(row=row, column=5).value or "").strip()
+        issues.append({"row": row, "pid": got, "name": got_name,
+                       "expect": pid, "expect_name": name})
+        logger(f"[{tag}] 注意：「{SHEET_BASE}」表第 {row} 行商品ID {got or '（空）'}"
+               f"（{got_name or '无名称'}）与「{SHEET_RATE}」表商品 {pid}（{name}）不一致；"
+               f"保本ROI 仍按行位置引用，请确认两行是同一商品")
+    return issues
 
 
 def read_products(path: Path) -> dict[str, list[float]]:
@@ -256,6 +282,7 @@ def run_merge(cfg: dict, start: str, end: str, range_start: str, range_end: str,
     if not products or any(not pid for pid, _n in products):
         raise RuntimeError("退款率表商品清单为空或存在空商品ID，无法写入")
     n_items = len(products)
+    align_issues = check_base_alignment(wb, products, logger)
 
     if items:
         week = {str(it["product_id"]): [float(it["cost7"]), float(it["gmv7"])] for it in items}
@@ -460,6 +487,7 @@ def run_merge(cfg: dict, start: str, end: str, range_start: str, range_end: str,
         "checks": checks,
         "saved": saved,
         "overwritten": bool(dup),
+        "id_mismatches": align_issues,
         "files": {"week_csv": str(week_csv) if week_csv else "",
                   "range_csv": str(range_csv) if range_csv else "",
                   "syt_week": str(syt_week) if syt_week else "",

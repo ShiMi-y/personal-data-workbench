@@ -81,7 +81,7 @@ def _syt_range(p: Path) -> tuple[date, date] | None:
         return None
 
 
-def _read_items(cfg: dict) -> list[tuple[str, str]]:
+def _read_items(cfg: dict, logger=None) -> list[tuple[str, str]]:
     """从核算表「退款率」页读商品清单（与「1」页逐行对应，数量不固定）"""
     raw = str(cfg.get("roi_book_path") or "").strip()
     if not raw:
@@ -100,6 +100,7 @@ def _read_items(cfg: dict) -> list[tuple[str, str]]:
             out.append((pid, str(ws.cell(row=r, column=2).value or "").strip()))
         if not out:
             raise RuntimeError("退款率表没有商品行，请先在核算表里维护商品清单")
+        merge_roi.check_base_alignment(wb, out, logger or _log_default, tag="week")
         return out
     finally:
         wb.close()
@@ -204,7 +205,7 @@ def collect(cfg: dict, start: str, end: str, range_start: str, range_end: str,
                    f"{expect[0]}~{expect[1]} 不一致，退款率按生意通口径")
 
     # 4) 汇总
-    products = _read_items(cfg)
+    products = _read_items(cfg, logger)
     week = merge_roi.read_products(week_csv)
     range_rows = merge_roi.read_products(range_csv)
 
