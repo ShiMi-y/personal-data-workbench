@@ -273,8 +273,32 @@ def _date_buckets(now: datetime, dim: str, scope: str, anchor: date | None = Non
     return [today - timedelta(days=30 - i) for i in range(31)]
 
 
+def _delta_buckets(bucket_meta: list[dict], bucket_values: list[dict[str, float]],
+                   dim: str) -> list[dict[str, float]]:
+    """把「当日累计值」换算成「相邻两次取数的差值」
+
+    平台给的是当日累计，0 点会归零；跨日必须重新从 0 起算，
+    否则会把「新一天的小数值 - 前一天的累计值」算成一个大负数。
+    """
+    out: list[dict[str, float]] = []
+    prev: dict[str, float] = {}
+    prev_day = None
+    for meta, vals in zip(bucket_meta, bucket_values):
+        day = str(meta.get("key") or "")[:10] if dim == "day" else ""
+        if day != prev_day:
+            prev = {}
+            prev_day = day
+        cur: dict[str, float] = {}
+        for k, v in vals.items():
+            cur[k] = round(max(0.0, float(v) - float(prev.get(k, 0.0))), 2)
+            prev[k] = float(v)
+        out.append(cur)
+    return out
+
+
 def series(root, dim: str = "day", metric: str = "cost", scope: str = "recent",
-           anchor: str | None = None, now: datetime | None = None) -> dict:
+           anchor: str | None = None, now: datetime | None = None,
+           delta: bool = False) -> dict:
     """折线图数据：每个账号一条线。
 
     dim=day  按小时（最近24小时 / 本日 / 指定某天）
@@ -331,9 +355,19 @@ def series(root, dim: str = "day", metric: str = "cost", scope: str = "recent",
             bucket_meta.append({"key": d.isoformat(), "label": d.strftime("%m-%d")})
             bucket_values.append({k: float(v.get(metric) or 0) for k, v in slot.items()})
 
+    if delta and dim == "day":
+        bucket_values = _delta_buckets(bucket_meta, bucket_values, dim)
+
     all_keys: set[str] = set()
     for vals in bucket_values:
         all_keys.update(vals.keys())
+
+    # 颜色索引按账号固定分配（与当前指标无关），保证切换「消耗 / 成交」时同一条线颜色不变
+    color_order = sorted(
+        set(accounts.keys()) | all_keys,
+        key=lambda k: ((accounts.get(k) or {}).get("name") or k, k),
+    )
+    color_index = {k: i for i, k in enumerate(color_order)}
 
     out_series = []
     for acc_key in all_keys:
@@ -345,6 +379,7 @@ def series(root, dim: str = "day", metric: str = "cost", scope: str = "recent",
             "owner": meta.get("owner") or "",
             "values": values,
             "total": round(sum(v for v in values if v), 2),
+            "color_index": color_index.get(acc_key, 0),
         })
     out_series.sort(key=lambda s: (-s["total"], s["name"]))
 
@@ -375,6 +410,7 @@ def series(root, dim: str = "day", metric: str = "cost", scope: str = "recent",
         "dim": dim,
         "scope": scope,
         "metric": metric,
+        "delta": bool(delta),
         "scope_label": range_label,
         "available": periods(root),
         "buckets": bucket_meta,

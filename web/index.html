@@ -936,6 +936,10 @@ details.cfgfold summary .hint { margin-top: 0; font-weight: 400; }
           <button type="button" data-metric="cost" class="on">消耗</button>
           <button type="button" data-metric="gmv">成交</button>
         </span>
+        <span class="chartseg" id="rtDeltaSeg" role="group" aria-label="显示方式">
+          <button type="button" data-delta="0" class="on">累计</button>
+          <button type="button" data-delta="1">变化量</button>
+        </span>
       </span>
     </h2>
     <div class="chartbox" id="rtChartBox">
@@ -3278,12 +3282,13 @@ loadState().catch((e) => {
   var badge = document.getElementById('rtHistBadge');
   var dimSeg = document.getElementById('rtDimSeg');
   var metricSeg = document.getElementById('rtMetricSeg');
+  var deltaSeg = document.getElementById('rtDeltaSeg');
   var rangeSel = document.getElementById('rtRangeSel');
   if (!box || !svg || !dimSeg || !metricSeg) return;
 
   var PALETTE = ['#409eff', '#12b76a', '#f79009', '#7a5af8', '#06aed4', '#f04438',
                  '#b54708', '#0e9384', '#d444f1', '#2e90fa', '#669f2a', '#ee46bc'];
-  var dim = 'day', metric = 'cost', scope = 'recent', anchor = '';
+  var dim = 'day', metric = 'cost', scope = 'recent', anchor = '', delta = false;
   var data = null, hidden = {}, lastLoad = 0, timer = null;
 
   function esc(v) {
@@ -3309,7 +3314,13 @@ loadState().catch((e) => {
   function colorOf(key) {
     var idx = 0;
     if (data) {
-      for (var i = 0; i < data.series.length; i++) { if (data.series[i].key === key) { idx = i; break; } }
+      for (var i = 0; i < data.series.length; i++) {
+        if (data.series[i].key === key) {
+          // 优先用后端按账号固定分配的颜色索引，避免切换指标后线色跟着数值排名变化
+          idx = typeof data.series[i].color_index === 'number' ? data.series[i].color_index : i;
+          break;
+        }
+      }
     }
     return PALETTE[idx % PALETTE.length];
   }
@@ -3526,6 +3537,7 @@ loadState().catch((e) => {
     var qs = '/api/realtime/history?dim=' + encodeURIComponent(dim)
       + '&metric=' + encodeURIComponent(metric)
       + '&scope=' + encodeURIComponent(scope)
+      + (delta ? '&delta=1' : '')
       + (anchor ? '&anchor=' + encodeURIComponent(anchor) : '');
     fetch(qs)
       .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
@@ -3537,7 +3549,11 @@ loadState().catch((e) => {
         var alive = {};
         (data.series || []).forEach(function (s) { if (hidden[s.key]) alive[s.key] = 1; });
         hidden = alive;
-        hintEl.textContent = '每次「更新实时数据」都会自动留痕；日按小时累计、周从周一算起，每个账号一条线，点图例可隐藏账号。'
+        hintEl.textContent = (delta
+          ? (dim === 'day'
+              ? '变化量：按相邻两次取数的差值显示；0 点累计归零，跨日按新一天重新起算，每个账号一条线，点图例可隐藏账号。'
+              : '变化量：周 / 月视图本身按天汇总，与累计口径一致；每个账号一条线，点图例可隐藏账号。')
+          : '每次「更新实时数据」都会自动留痕；日按小时累计、周从周一算起，每个账号一条线，点图例可隐藏账号。')
           + (data.updated_at ? '（读取于 ' + data.updated_at + '）' : '');
         paint();
       })
@@ -3579,6 +3595,17 @@ loadState().catch((e) => {
     metric = b.dataset.metric;
     load(true);
   });
+  if (deltaSeg) {
+    deltaSeg.addEventListener('click', function (ev) {
+      var b = ev.target.closest ? ev.target.closest('button') : null;
+      if (!b || b.dataset.delta === undefined) return;
+      Array.prototype.forEach.call(deltaSeg.querySelectorAll('button'), function (x) {
+        x.classList.toggle('on', x === b);
+      });
+      delta = b.dataset.delta === '1';
+      load(true);
+    });
+  }
 
   var resizeTimer = null;
   window.addEventListener('resize', function () {

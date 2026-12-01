@@ -2890,6 +2890,7 @@ class Handler(BaseHTTPRequestHandler):
                         metric=(q.get("metric") or "cost").lower(),
                         scope=(q.get("scope") or "recent").lower(),
                         anchor=(q.get("anchor") or None),
+                        delta=(q.get("delta") or "").lower() in ("1", "true", "yes"),
                     )
                 except ValueError as e:
                     return self._json({"error": str(e)}, 400)
