@@ -856,6 +856,90 @@ class Client:
             self.log(f"[report] 警告: {account_id} {date_str} 仅取到 {raw_seen}/{total} 行，数据可能不完整")
         return rows
 
+    def fetch_hourly(self, page, account_id: str, day: datetime,
+                     retries: int = 3) -> dict[str, dict]:
+        """按小时取当天增量（groupType=2）：{"16": {cost,gmv,order_cnt}, ...}
+
+        平台按小时返回的行是**增量**（各小时相加等于当日总量），金额单位千分之一元；
+        明细可能按商品拆分，这里按小时汇总成账户级。
+        """
+        begin = int(day.timestamp() * 1000)
+        # 当天 00:00 ~ 当前（不做跨日，实时数据只取当天）
+        end_ms = min(begin + 86_399_999, int(time.time() * 1000))
+        page_size = int(self.cfg.get("page_size", 100))
+        hours: dict[str, dict] = {}
+        raw_seen = 0
+        total = 0
+        page_no = 1
+        while page_no <= 200:
+            payload = {
+                "bizType": 2,
+                "reportSceneType": 19321,
+                "selectColumn": PRODUCT_COLUMNS,
+                "whereCondition": [{"name": "sceneOrientedType", "values": ["24"], "compareOp": 0}],
+                "sortCondition": [],
+                "timeCondition": {"beginTime": begin, "endTime": end_ms, "groupType": 2},
+                "havingCondition": [],
+                "pageInfo": {"currentPage": page_no, "pageSize": page_size, "totalCount": 0},
+                "bizSubType": 22,
+                "viewType": 1,
+            }
+            res = None
+            for attempt in range(retries):
+                try:
+                    res = page.evaluate(FETCH_PRODUCTS_JS, [payload, "/promotion/report/getDetailReport"])
+                except Exception as e:  # noqa: BLE001
+                    res = {"ok": False, "err": f"{type(e).__name__}: {e}"}
+                if res and res.get("ok"):
+                    break
+                page.wait_for_timeout(800 * (attempt + 1))
+            if not res or not res.get("ok"):
+                raise RuntimeError(f"{account_id} 小时趋势取数失败: {(res or {}).get('err')}")
+
+            data = res.get("data") or {}
+            chunk = data.get("detail") or []
+            for r in chunk:
+                hour = _row_hour(r)
+                if hour is None:
+                    continue
+                slot = hours.setdefault(str(hour), {"cost": 0.0, "gmv": 0.0, "order_cnt": 0})
+                slot["cost"] += float(r.get("costTotal") or 0) / 1000
+                slot["gmv"] += float(r.get("t0OrderPaymentAmt") or 0) / 1000
+                slot["order_cnt"] += int(r.get("t0OrderCnt") or 0)
+            raw_seen += len(chunk)
+            total = int(data.get("totalCount") or 0)
+            if not chunk:
+                break
+            if total > 0 and raw_seen >= total:
+                break
+            page_no += 1
+        for slot in hours.values():
+            slot["cost"] = round(slot["cost"], 2)
+            slot["gmv"] = round(slot["gmv"], 2)
+        return hours
+
+
+def _row_hour(r: dict) -> int | None:
+    """从报表行里取小时（0~23）：优先 reportHour，其次 reportDateStr "2026-12-01 16:00" """
+    h = r.get("reportHour")
+    if h is not None:
+        try:
+            h = int(str(h).split(":")[0])
+            if 0 <= h <= 23:
+                return h
+        except (TypeError, ValueError):
+            pass
+    s = str(r.get("reportDateStr") or "")
+    m = re.search(r"[ T](\d{1,2})(?::|\s|$)", s)
+    if m:
+        try:
+            h = int(m.group(1))
+            if 0 <= h <= 23:
+                return h
+        except ValueError:
+            pass
+    return None
+
 
 def accounts_cache_path(owner: str | None = None) -> Path:
     return ACCOUNTS_CACHE if not owner else (DATA_DIR / f"accounts_cache_{owner}.json")
@@ -970,6 +1054,7 @@ def fetch_today(cfg: dict, account_ids: list[str] | None = None, logger=print,
     day = datetime.strptime(today_str(), "%Y-%m-%d").replace(tzinfo=CST)
     prod: list[ProductRow] = []
     failures: list[dict] = []
+    hourly: dict[str, dict] = {}
 
     with Client(cfg, logger) as client:
         all_accounts = client.list_accounts()
@@ -999,6 +1084,14 @@ def fetch_today(cfg: dict, account_ids: list[str] | None = None, logger=print,
                     prod.extend(rows)
                     logger(f"    {aname or aid} 商品 {len(rows)} 个 花费 {round(sum(r.cost for r in rows), 2)} "
                            f"成交 {round(sum(r.gmv for r in rows), 2)}")
+                    # 同一页面顺带取按小时增量，供「官方趋势」折线用；失败不影响实时数据
+                    try:
+                        hours = client.fetch_hourly(home, aid, day)
+                        if hours:
+                            hourly[aid] = {"name": aname or aid, "hours": hours}
+                    except Exception as e:  # noqa: BLE001
+                        logger(f"    {aname or aid} 小时趋势取数失败（不影响实时数据）: "
+                               f"{type(e).__name__}: {e}")
                     break
                 except Exception as e:  # noqa: BLE001
                     if attempt >= retry_max:
@@ -1052,6 +1145,7 @@ def fetch_today(cfg: dict, account_ids: list[str] | None = None, logger=print,
             "product_rows": len(prod),
         },
         "failures": failures,
+        "hourly": hourly,
     }
     save_realtime_cache(data)
     logger(f"[实时] 完成：账户 {len(agg)} 消耗 {total_cost} 成交 {total_gmv} 用时 {data['elapsed']}s")

@@ -940,6 +940,10 @@ details.cfgfold summary .hint { margin-top: 0; font-weight: 400; }
           <button type="button" data-delta="0" class="on">累计</button>
           <button type="button" data-delta="1">变化量</button>
         </span>
+        <span class="chartseg" id="rtSourceSeg" role="group" aria-label="数据源">
+          <button type="button" data-source="local" class="on">本地留痕</button>
+          <button type="button" data-source="official">官方趋势</button>
+        </span>
       </span>
     </h2>
     <div class="chartbox" id="rtChartBox">
@@ -3283,12 +3287,13 @@ loadState().catch((e) => {
   var dimSeg = document.getElementById('rtDimSeg');
   var metricSeg = document.getElementById('rtMetricSeg');
   var deltaSeg = document.getElementById('rtDeltaSeg');
+  var sourceSeg = document.getElementById('rtSourceSeg');
   var rangeSel = document.getElementById('rtRangeSel');
   if (!box || !svg || !dimSeg || !metricSeg) return;
 
   var PALETTE = ['#409eff', '#12b76a', '#f79009', '#7a5af8', '#06aed4', '#f04438',
                  '#b54708', '#0e9384', '#d444f1', '#2e90fa', '#669f2a', '#ee46bc'];
-  var dim = 'day', metric = 'cost', scope = 'recent', anchor = '', delta = false;
+  var dim = 'day', metric = 'cost', scope = 'recent', anchor = '', delta = false, source = 'local';
   var data = null, hidden = {}, lastLoad = 0, timer = null;
 
   function esc(v) {
@@ -3403,10 +3408,14 @@ loadState().catch((e) => {
     tip.style.opacity = 0;
     emptyEl.style.display = hasData ? 'none' : 'flex';
     if (!hasData) {
-      badge.textContent = '暂无记录';
+      emptyEl.textContent = (data && data.note) ||
+        (source === 'official' ? '先点一次「更新实时数据」，官方趋势才有数据' : '暂无历史记录，点一次「更新实时数据」即可开始留痕');
+      badge.textContent = (data && data.source === 'official') ? '官方无数据' : '暂无记录';
       return;
     }
-    badge.textContent = '已留痕 ' + data.days + ' 天 · ' + data.records + ' 次';
+    badge.textContent = (data && data.source === 'official')
+      ? '官方数据 ' + data.days + ' 天'
+      : '已留痕 ' + data.days + ' 天 · ' + data.records + ' 次';
 
     var W = box.clientWidth || 900;
     var H = box.clientHeight || 320;
@@ -3537,6 +3546,7 @@ loadState().catch((e) => {
     var qs = '/api/realtime/history?dim=' + encodeURIComponent(dim)
       + '&metric=' + encodeURIComponent(metric)
       + '&scope=' + encodeURIComponent(scope)
+      + '&source=' + encodeURIComponent(source)
       + (delta ? '&delta=1' : '')
       + (anchor ? '&anchor=' + encodeURIComponent(anchor) : '');
     fetch(qs)
@@ -3549,18 +3559,33 @@ loadState().catch((e) => {
         var alive = {};
         (data.series || []).forEach(function (s) { if (hidden[s.key]) alive[s.key] = 1; });
         hidden = alive;
-        hintEl.textContent = (delta
-          ? (dim === 'day'
-              ? '变化量：按相邻两次取数的差值显示；0 点累计归零，跨日按新一天重新起算，每个账号一条线，点图例可隐藏账号。'
-              : '变化量：周 / 月视图本身按天汇总，与累计口径一致；每个账号一条线，点图例可隐藏账号。')
-          : '每次「更新实时数据」都会自动留痕；日按小时累计、周从周一算起，每个账号一条线，点图例可隐藏账号。')
-          + (data.updated_at ? '（读取于 ' + data.updated_at + '）' : '');
+        var txt;
+        if (source === 'official') {
+          txt = '官方按小时口径，程序不运行也能看；小时粒度。每次「更新实时数据」时同步刷新，'
+            + (delta
+                ? (dim === 'day'
+                    ? '变化量为官方的小时增量，0 点从 0 重新累计、跨日重新起算。'
+                    : '周 / 月按天汇总，与累计口径一致。')
+                : '日视图在每个自然日内把小时增量累加成当日累计，周从周一算起。')
+            + '每个账号一条线，点图例可隐藏账号。';
+        } else {
+          txt = (delta
+            ? (dim === 'day'
+                ? '变化量：按相邻两次取数的差值显示；0 点累计归零，跨日按新一天重新起算，每个账号一条线，点图例可隐藏账号。'
+                : '变化量：周 / 月视图本身按天汇总，与累计口径一致；每个账号一条线，点图例可隐藏账号。')
+            : '每次「更新实时数据」都会自动留痕；日按小时累计、周从周一算起，每个账号一条线，点图例可隐藏账号。');
+        }
+        hintEl.textContent = txt + (data.updated_at ? '（读取于 ' + data.updated_at + '）' : '');
         paint();
       })
       .catch(function (e) {
+        data = null;
         emptyEl.style.display = 'flex';
-        emptyEl.textContent = '历史走势读取失败：' + e.message;
-        hintEl.textContent = '若刚升级到本版本，需要先成功拉取一次实时数据才会产生留痕。';
+        emptyEl.textContent = '走势读取失败：' + e.message;
+        badge.textContent = '读取失败';
+        hintEl.textContent = source === 'official'
+          ? '官方趋势读取的是本机落盘文件，先点一次「更新实时数据」再试。'
+          : '若刚升级到本版本，需要先成功拉取一次实时数据才会产生留痕。';
       });
   }
   function schedule(force) {
@@ -3603,6 +3628,17 @@ loadState().catch((e) => {
         x.classList.toggle('on', x === b);
       });
       delta = b.dataset.delta === '1';
+      load(true);
+    });
+  }
+  if (sourceSeg) {
+    sourceSeg.addEventListener('click', function (ev) {
+      var b = ev.target.closest ? ev.target.closest('button') : null;
+      if (!b || !b.dataset.source) return;
+      Array.prototype.forEach.call(sourceSeg.querySelectorAll('button'), function (x) {
+        x.classList.toggle('on', x === b);
+      });
+      source = b.dataset.source;
       load(true);
     });
   }

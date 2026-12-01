@@ -40,6 +40,7 @@ import kx_core as kx  # noqa: E402
 import merge_excel  # noqa: E402
 import merge_roi  # noqa: E402
 import realtime_history as rt_history  # noqa: E402
+import realtime_official as rt_official  # noqa: E402
 import update_delta as ud  # noqa: E402
 import week_data  # noqa: E402
 
@@ -681,6 +682,7 @@ def collect_realtime(cfg: dict, owners: list[dict] | None = None, logger=print,
             owners = _enabled_login_accounts(cfg)
         started = time.time()
         acc_rows, prod_rows, alerts, failures, owners_done = [], [], [], [], []
+        official_accounts: dict[str, dict] = {}
         total_cost = total_gmv = total_orders = 0.0
         for acct in owners:
             if cancel and cancel():
@@ -692,6 +694,12 @@ def collect_realtime(cfg: dict, owners: list[dict] | None = None, logger=print,
                 res = kx.fetch_today(ecfg, None, logger=logger, cancel=cancel)
                 acc_rows.extend(_tag_accounts(res.get("accounts"), acct))
                 prod_rows.extend(_tag_accounts(res.get("products"), acct))
+                for aid, item in (res.get("hourly") or {}).items():
+                    official_accounts[f"{acct.get('id')}|{aid}"] = {
+                        "name": item.get("name") or str(aid),
+                        "owner": label,
+                        "hours": item.get("hours") or {},
+                    }
                 for f in res.get("failures") or []:
                     failures.append(dict(f, owner_id=str(acct.get("id")), owner_label=label))
                 owner_alerts = _eval_alerts(ecfg, res)
@@ -739,6 +747,11 @@ def collect_realtime(cfg: dict, owners: list[dict] | None = None, logger=print,
             rt_history.record(kx.DATA_DIR, combined)
         except Exception as e:  # noqa: BLE001
             logger(f"[实时] 历史留痕写入失败（不影响本次结果）: {type(e).__name__}: {e}")
+        if official_accounts:
+            try:
+                rt_official.save_day(kx.DATA_DIR, kx.today_str(), official_accounts)
+            except Exception as e:  # noqa: BLE001
+                logger(f"[实时] 官方小时趋势落盘失败（不影响本次结果）: {type(e).__name__}: {e}")
         _notify_alerts(alerts, cfg, logger=logger)
         return combined
     finally:
@@ -2883,15 +2896,20 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/state":
                 return self._json(api_state())
             if u.path == "/api/realtime/history":
+                source = (q.get("source") or "local").lower()
+                params = dict(
+                    dim=(q.get("dim") or "day").lower(),
+                    metric=(q.get("metric") or "cost").lower(),
+                    scope=(q.get("scope") or "recent").lower(),
+                    anchor=(q.get("anchor") or None),
+                    delta=(q.get("delta") or "").lower() in ("1", "true", "yes"),
+                )
                 try:
-                    data = rt_history.series(
-                        kx.DATA_DIR,
-                        dim=(q.get("dim") or "day").lower(),
-                        metric=(q.get("metric") or "cost").lower(),
-                        scope=(q.get("scope") or "recent").lower(),
-                        anchor=(q.get("anchor") or None),
-                        delta=(q.get("delta") or "").lower() in ("1", "true", "yes"),
-                    )
+                    if source == "official":
+                        # 官方趋势只读本地落盘文件（更新实时数据时写入），不发平台请求
+                        data = rt_official.fetch_trend(root=kx.DATA_DIR, **params)
+                    else:
+                        data = rt_history.series(kx.DATA_DIR, **params)
                 except ValueError as e:
                     return self._json({"error": str(e)}, 400)
                 except Exception as e:  # noqa: BLE001
