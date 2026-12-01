@@ -3450,16 +3450,44 @@ loadState().catch((e) => {
     });
 
     var dotGap = stepX > 26;
+    // 平滑曲线：Catmull-Rom 转三次贝塞尔，形状与官方走势图一致；空值处断开
+    function smoothPath(points) {
+      if (points.length === 1) {
+        return 'M' + points[0].x.toFixed(1) + ' ' + points[0].y.toFixed(1);
+      }
+      var d = 'M' + points[0].x.toFixed(1) + ' ' + points[0].y.toFixed(1);
+      for (var i = 0; i < points.length - 1; i++) {
+        var p0 = points[i - 1] || points[i];
+        var p1 = points[i];
+        var p2 = points[i + 1];
+        var p3 = points[i + 2] || p2;
+        var c1x = p1.x + (p2.x - p0.x) / 6;
+        var c1y = p1.y + (p2.y - p0.y) / 6;
+        var c2x = p2.x - (p3.x - p1.x) / 6;
+        var c2y = p2.y - (p3.y - p1.y) / 6;
+        // 控制点限制在绘图区内，避免平滑过冲画出坐标轴
+        c1y = Math.max(T, Math.min(T + ih, c1y));
+        c2y = Math.max(T, Math.min(T + ih, c2y));
+        d += 'C' + c1x.toFixed(1) + ' ' + c1y.toFixed(1) + ' '
+          + c2x.toFixed(1) + ' ' + c2y.toFixed(1) + ' '
+          + p2.x.toFixed(1) + ' ' + p2.y.toFixed(1);
+      }
+      return d;
+    }
     visible.forEach(function (s) {
       var color = colorOf(s.key);
-      var d = '', started = false;
+      var segs = [], cur = [];
       s.values.forEach(function (v, i) {
-        if (v == null) { started = false; return; }
-        d += (started ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(v).toFixed(1) + ' ';
-        started = true;
+        if (v == null) {
+          if (cur.length) { segs.push(cur); cur = []; }
+          return;
+        }
+        cur.push({ x: X(i), y: Y(v) });
       });
+      if (cur.length) segs.push(cur);
+      var d = segs.map(smoothPath).join(' ');
       if (!d) return;
-      parts.push('<path d="' + d.trim() + '" fill="none" stroke="' + color + '" stroke-width="2" ' +
+      parts.push('<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2" ' +
                  'stroke-linejoin="round" stroke-linecap="round" opacity="' + (visible.length > 6 ? 0.85 : 1) + '"/>');
       if (dotGap && buckets.length <= 40) {
         s.values.forEach(function (v, i) {
