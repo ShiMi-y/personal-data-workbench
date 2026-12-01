@@ -301,6 +301,7 @@ def api_state() -> dict:
         "headless": bool(cfg.get("headless", True)),
         "has_credentials": any(a.get("has_password") for a in login_accounts),
         "active_task": _task_current(),
+        "update_check": public_update_status(cfg),
         "exports": sorted([p.name for p in (kx.DATA_DIR / "exports").glob("*") if p.is_dir()], reverse=True)[:20]
         if (kx.DATA_DIR / "exports").exists() else [],
     }
@@ -537,7 +538,7 @@ CONFIG_KEYS = ("headless", "date_offset_days", "page_size",
                "auto_backup", "backup_limit", "version", "update_repo",
                "update_source", "update_webdav_path",
                "update_github_mirror_enabled", "update_github_mirror", "update_proxy",
-               "update_delta_prefer",
+               "update_delta_prefer", "update_auto_check", "update_check_interval_hours",
                "realtime_auto_refresh", "realtime_interval_minutes",
                "realtime_window_start", "realtime_window_end",
                "realtime_retry_enabled", "realtime_retry_max")
@@ -802,6 +803,56 @@ def realtime_scheduler_loop():
             print(f"[auto] 自动刷新失败: {type(e).__name__}: {e}")
 
 
+def update_scheduler_loop() -> None:
+    """后台定时检查更新：只检查并提示，不自动下载、不自动升级"""
+    while True:
+        time.sleep(30)
+        try:
+            cfg = _config_snapshot()
+            if not cfg.get("update_auto_check", True):
+                continue
+            hours = _update_check_hours(cfg)
+            status = _load_update_status()
+            try:
+                last = float(status.get("checked_ts") or 0)
+            except (TypeError, ValueError):
+                last = 0.0
+            if time.time() - last < hours * 3600:
+                continue
+            print(f"[update] 后台定时检查更新（每 {hours} 小时，只提示不升级）")
+            try:
+                info = api_update_check()
+            except Exception as e:  # noqa: BLE001
+                print(f"[update] 后台检查失败: {type(e).__name__}: {e}")
+                _save_update_status({
+                    "checked_ts": time.time(),
+                    "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "ok": False,
+                    "error": f"{type(e).__name__}: {e}"[:300],
+                    "current": str(cfg.get("version") or ""),
+                    "latest": str(status.get("latest") or ""),
+                    "has_update": bool(status.get("has_update")),
+                })
+                continue
+            _save_update_status({
+                "checked_ts": time.time(),
+                "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "ok": True,
+                "source": info.get("source") or "",
+                "current": info.get("current") or "",
+                "latest": info.get("latest") or "",
+                "has_update": bool(info.get("has_update")),
+                "has_asset": bool(info.get("asset")),
+            })
+            if info.get("has_update"):
+                print(f"[update] 后台发现新版本 v{info.get('latest')}"
+                      f"（当前 v{info.get('current')}），未自动升级，请在侧栏点「检查更新」处理")
+            else:
+                print(f"[update] 后台检查完成：已是最新 v{info.get('current')}")
+        except Exception as e:  # noqa: BLE001
+            print(f"[update] 后台检查线程异常: {type(e).__name__}: {e}")
+
+
 
 def api_save_config(body: dict) -> dict:
     """在网页上修改全局配置并写回 config.json（登录账号相关在「账号管理」里保存）"""
@@ -855,6 +906,11 @@ def api_save_config(body: dict) -> dict:
         cfg["update_github_mirror"] = mirror
     if "update_delta_prefer" in body:
         cfg["update_delta_prefer"] = bool(body["update_delta_prefer"])
+    if "update_auto_check" in body:
+        cfg["update_auto_check"] = bool(body["update_auto_check"])
+    if "update_check_interval_hours" in body:
+        cfg["update_check_interval_hours"] = _as_int(
+            body["update_check_interval_hours"], "后台检查更新间隔（小时）", 1, 168)
     if "update_proxy" in body:
         proxy = str(body.get("update_proxy") or "").strip()
         if proxy and not re.match(r"^https?://", proxy, re.I):
@@ -1425,6 +1481,53 @@ def _save_update_cache(payload: dict) -> None:
         os.replace(tmp, path)
     except Exception as e:  # noqa: BLE001
         print(f"[update] 写缓存失败（不影响本次结果）: {type(e).__name__}: {e}")
+
+
+def _update_status_path() -> Path:
+    return kx.DATA_DIR / "update_status.json"
+
+
+def _load_update_status() -> dict:
+    """后台定时检查的结果：落盘保存，重启后仍能看到上次检查时间和结论"""
+    try:
+        data = json.loads(_update_status_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_update_status(payload: dict) -> None:
+    try:
+        path = _update_status_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as e:  # noqa: BLE001
+        print(f"[update] 写检查状态失败: {type(e).__name__}: {e}")
+
+
+def _update_check_hours(cfg: dict) -> int:
+    try:
+        hours = int(cfg.get("update_check_interval_hours") or 2)
+    except (TypeError, ValueError):
+        hours = 2
+    return max(1, min(hours, 168))
+
+
+def public_update_status(cfg: dict) -> dict:
+    """给页面用的后台检查结果（不含资产信息，只用来提示）"""
+    st = _load_update_status()
+    return {
+        "enabled": bool(cfg.get("update_auto_check", True)),
+        "interval_hours": _update_check_hours(cfg),
+        "checked_at": st.get("checked_at") or "",
+        "ok": bool(st.get("ok")),
+        "current": st.get("current") or "",
+        "latest": st.get("latest") or "",
+        "has_update": bool(st.get("has_update")),
+        "error": str(st.get("error") or "")[:300],
+    }
 
 
 GITHUB_API_BASE = (os.environ.get("PDW_GITHUB_API_BASE") or "https://api.github.com").rstrip("/")
@@ -3313,6 +3416,8 @@ def main():
     _ensure_month_books()
     threading.Thread(target=realtime_scheduler_loop, daemon=True, name="realtime-auto").start()
     print("[auto] 后台自动刷新调度已启动（按配置开关/间隔/时段）")
+    threading.Thread(target=update_scheduler_loop, daemon=True, name="update-check").start()
+    print("[update] 后台定时检查更新已启动（只提示不自动升级）")
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
 

@@ -1206,6 +1206,15 @@ details.cfgfold summary .hint { margin-top: 0; font-weight: 400; }
           </select>
         </div>
         <div class="field wide">
+          <label class="switchline"><input type="checkbox" id="cfgUpdateAutoCheck" checked /> 后台定时检查更新（只提示，不自动升级）</label>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:7px;flex-wrap:wrap">
+            <span class="hint" style="margin-top:0">检查间隔</span>
+            <input type="number" id="cfgUpdateCheckHours" min="1" max="168" step="1" style="width:88px" />
+            <span class="hint" style="margin-top:0">小时（默认 2，范围 1~168）</span>
+          </div>
+          <span class="hint" style="margin-top:4px">开启后程序在托盘常驻时按间隔静默检查版本，发现新版只在侧栏提示，不会自动下载或升级。</span>
+        </div>
+        <div class="field wide">
           <label class="switchline"><input type="checkbox" id="cfgDeltaPrefer" checked /> 优先使用增量升级包</label>
           <span class="hint" style="margin-top:4px">默认开启：新版本提供匹配当前版本的增量包时，只下载变化文件（通常几 MB），叠加后逐文件校验；不可用或校验失败会自动改用全量包。</span>
         </div>
@@ -1658,6 +1667,8 @@ async function loadConfig() {
     $('#cfgGhMirrorUrl').value = c.update_github_mirror || 'https://ghproxy.net/';
     $('#cfgUpdateProxy').value = c.update_proxy || '';
     $('#cfgDeltaPrefer').checked = c.update_delta_prefer !== false;
+    $('#cfgUpdateAutoCheck').checked = c.update_auto_check !== false;
+    $('#cfgUpdateCheckHours').value = c.update_check_interval_hours ?? 2;
     $('#cfgDavUrl').value = c.webdav_url || '';
     $('#cfgDavUser').value = c.webdav_username || '';
     $('#cfgDavPass').value = '';
@@ -1724,6 +1735,8 @@ async function saveConfig() {
     update_github_mirror: $('#cfgGhMirrorUrl').value.trim(),
     update_proxy: $('#cfgUpdateProxy').value.trim(),
     update_delta_prefer: $('#cfgDeltaPrefer').checked,
+    update_auto_check: $('#cfgUpdateAutoCheck').checked,
+    update_check_interval_hours: Number($('#cfgUpdateCheckHours').value),
     update_webdav_path: $('#cfgDavPath').value.trim(),
     auto_backup: $('#cfgAutoBackup').checked,
     backup_limit: Number($('#cfgBackupLimit').value),
@@ -2067,6 +2080,15 @@ async function loadState() {
   updateAlertBadge();
   state.defaultDate = st.default_date;
   if (st.version) $('#verBadge').textContent = 'v' + st.version;
+  const uc = st.update_check || null;
+  if (!state.update && uc) {
+    if (uc.has_update && uc.latest) {
+      setSideUpdate(`有新版 v${uc.latest}`, false, false,
+        `后台检查 ${uc.checked_at || ''}：发现 v${uc.latest}（不自动升级，点按钮查看）`);
+    } else if (uc.checked_at && uc.ok && !($('#sideUpdateHint').textContent || '').trim()) {
+      setSideUpdate('检查更新', false, false, `后台检查 ${uc.checked_at}：已是最新`);
+    }
+  }
   $('#date').value = st.default_date;
   $('#start').value = st.default_date;
   $('#end').value = st.default_date;

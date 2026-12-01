@@ -170,6 +170,8 @@ def load_config(path: Path | None = None) -> dict:
     cfg.setdefault("update_github_mirror", "https://ghproxy.net/")
     cfg.setdefault("update_proxy", "")
     cfg.setdefault("update_delta_prefer", True)
+    cfg.setdefault("update_auto_check", True)
+    cfg.setdefault("update_check_interval_hours", 2)
     cfg.setdefault("realtime_auto_refresh", False)
     cfg.setdefault("realtime_interval_minutes", 5)
     cfg.setdefault("realtime_window_start", "08:50")
