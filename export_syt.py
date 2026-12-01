@@ -74,6 +74,45 @@ def close_guide(page: Page, logger=print) -> None:
             pass
 
 
+def _sale_type_active(page: Page, label: str) -> bool:
+    """「售卖方式」按钮是否为选中态"""
+    return bool(page.evaluate(
+        """(target) => {
+             const norm = s => (s || '').replace(/\\s+/g, '');
+             const hit = Array.from(document.querySelectorAll('div[class*="ButtonCustom"]'))
+               .find(e => norm(e.innerText) === target);
+             return !!hit && /ButtonActive/.test(String(hit.className || ''));
+           }""", label))
+
+
+def pick_self(page: Page, logger=print) -> None:
+    """售卖方式切到「自营」
+
+    平台默认是「全部」，会混入合作商品；退款率只按自营口径核对，导出前必须先选自营。
+    """
+    if _sale_type_active(page, "自营"):
+        return
+    ok = page.evaluate(
+        """(target) => {
+             const norm = s => (s || '').replace(/\\s+/g, '');
+             const hit = Array.from(document.querySelectorAll('div[class*="ButtonCustom"]'))
+               .find(e => norm(e.innerText) === target);
+             if (!hit) return false;
+             hit.click();
+             return true;
+           }""", "自营")
+    if not ok:
+        raise RuntimeError("商品列表「售卖方式」里找不到「自营」")
+    page.wait_for_timeout(2500)
+    close_guide(page, logger)
+    for _ in range(3):
+        if _sale_type_active(page, "自营"):
+            logger("[syt] 售卖方式已切到「自营」")
+            return
+        page.wait_for_timeout(1500)
+    raise RuntimeError("售卖方式无法切到「自营」")
+
+
 def click_cell(page: Page, iso: str) -> bool:
     return bool(page.evaluate(
         """(t) => { const td = document.querySelector('.ant-picker-dropdown td[title="' + t + '"]');
@@ -320,6 +359,7 @@ def run_one(ctx, dc: Page, mode: str, start: date, end: date, out_dir: Path,
     page.goto(GOODS_LIST, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(9000)
     close_guide(page, logger)
+    pick_self(page, logger)
     if mode == "week":
         pick_week(page, start, logger)
     else:
@@ -328,6 +368,7 @@ def run_one(ctx, dc: Page, mode: str, start: date, end: date, out_dir: Path,
         except Exception as exc:  # noqa: BLE001
             logger(f"[syt] 自定义区间失败（{exc}），回退「近30日」预设")
             pick_preset(page, "近30日", logger)
+    pick_self(page, logger)  # 选日期会触发重渲染，导出前再确认一次
     path = export_direct(page, out_dir, start, end, logger)
     if path is None:
         logger(f"[syt] 任务基线时间={since}")
