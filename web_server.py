@@ -25,6 +25,7 @@ import uuid
 import webbrowser
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -683,6 +684,11 @@ def collect_realtime(cfg: dict, owners: list[dict] | None = None, logger=print,
         started = time.time()
         acc_rows, prod_rows, alerts, failures, owners_done = [], [], [], [], []
         official_accounts: dict[str, dict] = {}
+        official_prev: dict[str, dict] = {}
+        prev_day = (datetime.now(kx.CST) - timedelta(days=1)).strftime("%Y-%m-%d")
+        need_prev = not rt_official.day_complete(kx.DATA_DIR, prev_day)
+        if need_prev:
+            logger(f"[实时] 昨天（{prev_day}）的官方小时数据不完整，本次一并补拉")
         total_cost = total_gmv = total_orders = 0.0
         for acct in owners:
             if cancel and cancel():
@@ -691,11 +697,18 @@ def collect_realtime(cfg: dict, owners: list[dict] | None = None, logger=print,
             logger(f"[实时] 账号「{label}」开始…")
             try:
                 ecfg = kx.account_cfg(cfg, acct)
-                res = kx.fetch_today(ecfg, None, logger=logger, cancel=cancel)
+                res = kx.fetch_today(ecfg, None, logger=logger, cancel=cancel,
+                                     include_yesterday=need_prev)
                 acc_rows.extend(_tag_accounts(res.get("accounts"), acct))
                 prod_rows.extend(_tag_accounts(res.get("products"), acct))
                 for aid, item in (res.get("hourly") or {}).items():
                     official_accounts[f"{acct.get('id')}|{aid}"] = {
+                        "name": item.get("name") or str(aid),
+                        "owner": label,
+                        "hours": item.get("hours") or {},
+                    }
+                for aid, item in (res.get("hourly_yesterday") or {}).items():
+                    official_prev[f"{acct.get('id')}|{aid}"] = {
                         "name": item.get("name") or str(aid),
                         "owner": label,
                         "hours": item.get("hours") or {},
@@ -752,6 +765,12 @@ def collect_realtime(cfg: dict, owners: list[dict] | None = None, logger=print,
                 rt_official.save_day(kx.DATA_DIR, kx.today_str(), official_accounts)
             except Exception as e:  # noqa: BLE001
                 logger(f"[实时] 官方小时趋势落盘失败（不影响本次结果）: {type(e).__name__}: {e}")
+        if official_prev:
+            try:
+                rt_official.save_day(kx.DATA_DIR, prev_day, official_prev)
+                logger(f"[实时] 已补拉并合并昨天（{prev_day}）官方小时数据 {len(official_prev)} 个账户")
+            except Exception as e:  # noqa: BLE001
+                logger(f"[实时] 昨天官方小时数据落盘失败（不影响本次结果）: {type(e).__name__}: {e}")
         _notify_alerts(alerts, cfg, logger=logger)
         return combined
     finally:

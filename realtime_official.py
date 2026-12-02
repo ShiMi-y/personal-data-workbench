@@ -67,6 +67,17 @@ def load_day(root, day: str) -> dict:
     return data
 
 
+def day_complete(root, day: str) -> bool:
+    """某天的官方小时数据是否已完整（以最后一次写入是否发生在当天之后判断）
+
+    昨天晚上的文件通常只写到当时的整点，尾段（末尾几小时）是缺的；
+    只要最后一次写入日期晚于该天，就认为这一天已完整。
+    """
+    data = load_day(root, day)
+    ts = str(data.get("updated_at") or "")
+    return bool(ts) and ts[:10] > day
+
+
 def save_day(root, day: str, accounts: dict) -> None:
     """合并写入当天文件：同一天重复更新时按小时覆盖，保留已有时段"""
     with _WRITE_LOCK:

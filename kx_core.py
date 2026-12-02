@@ -1048,13 +1048,14 @@ def today_str() -> str:
 
 
 def fetch_today(cfg: dict, account_ids: list[str] | None = None, logger=print,
-                cancel=None) -> dict:
+                cancel=None, include_yesterday: bool = False) -> dict:
     """当日实时数据：全账号 × 全商品，聚合到账户维度（只写缓存，不落导出目录）"""
     started = time.time()
     day = datetime.strptime(today_str(), "%Y-%m-%d").replace(tzinfo=CST)
     prod: list[ProductRow] = []
     failures: list[dict] = []
     hourly: dict[str, dict] = {}
+    hourly_prev: dict[str, dict] = {}
 
     with Client(cfg, logger) as client:
         all_accounts = client.list_accounts()
@@ -1092,6 +1093,15 @@ def fetch_today(cfg: dict, account_ids: list[str] | None = None, logger=print,
                     except Exception as e:  # noqa: BLE001
                         logger(f"    {aname or aid} 小时趋势取数失败（不影响实时数据）: "
                                f"{type(e).__name__}: {e}")
+                    # 昨天的官方小时数据不完整时，顺带补拉昨天（同一页面、多一次请求）
+                    if include_yesterday:
+                        try:
+                            prev_hours = client.fetch_hourly(home, aid, day - timedelta(days=1))
+                            if prev_hours:
+                                hourly_prev[aid] = {"name": aname or aid, "hours": prev_hours}
+                        except Exception as e:  # noqa: BLE001
+                            logger(f"    {aname or aid} 昨天小时趋势补拉失败（不影响实时数据）: "
+                                   f"{type(e).__name__}: {e}")
                     break
                 except Exception as e:  # noqa: BLE001
                     if attempt >= retry_max:
@@ -1146,6 +1156,7 @@ def fetch_today(cfg: dict, account_ids: list[str] | None = None, logger=print,
         },
         "failures": failures,
         "hourly": hourly,
+        "hourly_yesterday": hourly_prev,
     }
     save_realtime_cache(data)
     logger(f"[实时] 完成：账户 {len(agg)} 消耗 {total_cost} 成交 {total_gmv} 用时 {data['elapsed']}s")
