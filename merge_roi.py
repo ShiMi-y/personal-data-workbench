@@ -287,6 +287,20 @@ def run_merge(cfg: dict, start: str, end: str, range_start: str, range_end: str,
     if not products or any(not pid for pid, _n in products):
         raise RuntimeError("退款率表商品清单为空或存在空商品ID，无法写入")
     n_items = len(products)
+
+    warnings: list[str] = []
+    if items:
+        # 页面回填用的是预览里的商品清单；预览拉取后又在退款率表新增商品时，新商品本次不会写入
+        sheet_n = 0
+        for r in range(2, int(ws_rate.max_row or 0) + 1):
+            if _cell_id(ws_rate.cell(row=r, column=1).value):
+                sheet_n += 1
+        if sheet_n != n_items:
+            w = (f"预览商品 {n_items} 个，退款率表当前 {sheet_n} 个；"
+                 f"本次只写预览里的商品，新增商品请重新拉取周数据后再回填")
+            warnings.append(w)
+            logger(f"[roi] 注意：{w}")
+
     align_issues = check_base_alignment(wb, products, logger)
 
     if items:
@@ -498,6 +512,7 @@ def run_merge(cfg: dict, start: str, end: str, range_start: str, range_end: str,
         "total_cost30": round(sum(thirty[p][0] for p, _n in products), 2),
         "total_gmv30": round(sum(thirty[p][1] for p, _n in products), 2),
         "checks": checks,
+        "warnings": warnings,
         "saved": saved,
         "overwritten": bool(dup),
         "id_mismatches": align_issues,

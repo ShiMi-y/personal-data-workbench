@@ -620,6 +620,7 @@ tr.over:hover td { background: #fde3e1; }
 }
 .checks li:last-child { border-bottom: 0; }
 .checks li.err { color: #b42318; }
+.checks li.warn { color: #b54708; }
 .flag {
   flex: 0 0 auto; font-weight: 600; font-size: 11px; letter-spacing: 0.3px;
   padding: 1px 7px; border-radius: 4px;
@@ -3188,6 +3189,7 @@ async function runSyt() {
 
 function renderRoiResult(res) {
   const checks = (res.checks || []).map((c) => `<li class="${c.ok ? '' : 'err'}">${c.ok ? 'PASS' : 'FAIL'} ${escapeHtml(c.name)}${c.detail ? '：' + escapeHtml(c.detail) : ''}</li>`).join('');
+  const warns = (res.warnings || []).map((w) => `<li class="warn">提示 ${escapeHtml(w)}</li>`).join('');
   $('#wkResult').innerHTML = `<div class="accresult">
     <div class="top">
       <b>${escapeHtml(res.label7 || '')}</b>
@@ -3197,7 +3199,7 @@ function renderRoiResult(res) {
     <div class="hint">7日 消耗 ${fmt(res.total_cost7)} / 成交 ${fmt(res.total_gmv7)}</div>
     <div class="hint">30日 消耗 ${fmt(res.total_cost30)} / 成交 ${fmt(res.total_gmv30)}</div>
     <div class="path">${escapeHtml(res.book || '')}</div>
-    <ul class="checks">${checks}</ul>
+    <ul class="checks">${checks}${warns}</ul>
   </div>`;
 }
 

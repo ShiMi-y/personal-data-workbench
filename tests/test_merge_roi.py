@@ -215,6 +215,18 @@ class MergeRoiTests(RoiTestBase):
                         [c for c in res["checks"] if not c["ok"]])
         self.assertTrue(res["saved"])
 
+    def test_preview_fewer_products_warns(self):
+        """预览商品数少于退款率表时给出提示，但不阻断保存"""
+        self.prepare()
+        items = [{"product_id": pid, "product_name": name, "cost7": 1.0, "gmv7": 2.0,
+                  "cost30": 3.0, "gmv30": 4.0, "rate7": 0.1, "rate30": 0.2}
+                 for pid, name in PIDS[:8]]
+        res = self.run_it(items=items)
+        self.assertTrue(res["saved"])
+        self.assertEqual(len(res["warnings"]), 1)
+        self.assertIn("预览商品 8 个", res["warnings"][0])
+        self.assertIn("退款率表当前 9 个", res["warnings"][0])
+
     def test_overwrite_existing_period(self):
         self.prepare()
         self.run_it()
