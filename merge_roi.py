@@ -56,6 +56,11 @@ def _cell_id(v) -> str:
     return str(v).strip()
 
 
+def _norm_ref(v) -> str:
+    """公式引用归一化：Excel 的绝对引用（$H$2）与相对引用（H2）应视为同一引用"""
+    return str(v or "").replace("$", "").replace(" ", "").replace("'", "")
+
+
 def _copy_style(dst, src) -> None:
     if not src.has_style:
         return
@@ -456,10 +461,16 @@ def run_merge(cfg: dict, start: str, end: str, range_start: str, range_end: str,
         str(ws_rate.cell(row=1, column=INSERT_AT + i).value or "") == h
         for i, h in enumerate(headers)))
     add("1 表仍引用 H/J",
-        str(wb["1"]["AY4"].value or "") == "=退款率!H2"
-        and str(wb["1"]["BB4"].value or "") == "=退款率!J2")
+        _norm_ref(wb["1"]["AY4"].value) == "=退款率!H2"
+        and _norm_ref(wb["1"]["BB4"].value) == "=退款率!J2",
+        f"AY4={wb['1']['AY4'].value} BB4={wb['1']['BB4'].value}")
 
     ok = all(c["ok"] for c in checks)
+    passed = sum(1 for c in checks if c["ok"])
+    for c in checks:
+        logger(f"[roi] {'PASS' if c['ok'] else 'FAIL'} {c['name']}"
+               + (f"  {c['detail']}" if c.get("detail") else ""))
+    logger(f"[roi] 自检 {passed}/{len(checks)} 项通过")
     saved = False
     if ok and save:
         try:
@@ -470,8 +481,10 @@ def run_merge(cfg: dict, start: str, end: str, range_start: str, range_end: str,
             logger("[roi] 保存失败：文件被占用，请先关闭 WPS/Excel")
     elif ok:
         logger("[roi] 仅校验（未保存）")
-    elif not save:
-        logger("[roi] 自检未通过，未保存")
+    else:
+        fails = "、".join(c["name"] for c in checks if not c["ok"])
+        logger(f"[roi] 自检未通过，未保存；失败项: {fails}")
+    logger(f"[roi] 写表结果：{'已保存' if saved else '未保存'}（自检 {passed}/{len(checks)} 通过）")
 
     return {
         "book": str(book),

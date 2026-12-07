@@ -202,6 +202,19 @@ class MergeRoiTests(RoiTestBase):
             self.run_it()
         self.assertIn("已存在周期", str(ctx.exception))
 
+    def test_absolute_reference_in_sheet_1(self):
+        """「1」表用绝对引用（$H$2）时，引用校验不应误报失败"""
+        self.prepare()
+        wb = load_workbook(self.book)
+        wb["1"]["AY4"] = "=退款率!$H$2"
+        wb["1"]["BB4"] = "=退款率!$J$2"
+        wb.save(self.book)
+        wb.close()
+        res = self.run_it()
+        self.assertTrue(all(c["ok"] for c in res["checks"]),
+                        [c for c in res["checks"] if not c["ok"]])
+        self.assertTrue(res["saved"])
+
     def test_overwrite_existing_period(self):
         self.prepare()
         self.run_it()
