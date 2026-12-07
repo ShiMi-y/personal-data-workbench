@@ -509,6 +509,7 @@ textarea { font-family: inherit; }
   margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--ks-line);
 }
 .hint { font-size: 12px; color: var(--ks-ink-3); margin-top: 8px; line-height: 1.7; }
+.hint.err { color: #b42318; }
 .hint b { color: var(--ks-ink-2); font-weight: 600; }
 .path {
   display: block;
@@ -3187,6 +3188,11 @@ async function runSyt() {
   }
 }
 
+function focusRoiResult() {
+  const el = $('#wkResult');
+  if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
 function renderRoiResult(res) {
   const checks = (res.checks || []).map((c) => `<li class="${c.ok ? '' : 'err'}">${c.ok ? 'PASS' : 'FAIL'} ${escapeHtml(c.name)}${c.detail ? '：' + escapeHtml(c.detail) : ''}</li>`).join('');
   const warns = (res.warnings || []).map((w) => `<li class="warn">提示 ${escapeHtml(w)}</li>`).join('');
@@ -3195,6 +3201,7 @@ function renderRoiResult(res) {
       <b>${escapeHtml(res.label7 || '')}</b>
       <span class="badge ${res.saved ? 'ok' : 'err'}">${res.saved ? '已保存' : '未保存'}</span>
     </div>
+    ${res.error ? `<div class="hint err">${escapeHtml(res.error)}</div>` : ''}
     <div class="hint">新周期 ${res.new_first}-${res.new_total} 行 · 商品 ${res.items} 个</div>
     <div class="hint">7日 消耗 ${fmt(res.total_cost7)} / 成交 ${fmt(res.total_gmv7)}</div>
     <div class="hint">30日 消耗 ${fmt(res.total_cost30)} / 成交 ${fmt(res.total_gmv30)}</div>
@@ -3237,10 +3244,18 @@ async function runRoi() {
       body: JSON.stringify(body),
     });
     renderRoiResult(res);
-    $('#wkHint').textContent = res.saved ? '已保存' : '未保存';
+    if (!res.saved) {
+      $('#wkHint').textContent = '未保存';
+      await uiAlert(`写表失败：${res.error || '自检未通过，请查看「写表结果」'}`, { title: '写表失败' });
+      focusRoiResult();
+    } else {
+      $('#wkHint').textContent = '已保存';
+    }
   } catch (e) {
     $('#wkResult').innerHTML = `<div class="empty">写入失败：${escapeHtml(e.message)}</div>`;
     $('#wkHint').textContent = '写入失败';
+    await uiAlert(`写表失败：${e.message}`, { title: '写表失败' });
+    focusRoiResult();
   } finally {
     btn.disabled = false;
   }

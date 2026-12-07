@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -226,6 +227,36 @@ class MergeRoiTests(RoiTestBase):
         self.assertEqual(len(res["warnings"]), 1)
         self.assertIn("预览商品 8 个", res["warnings"][0])
         self.assertIn("退款率表当前 9 个", res["warnings"][0])
+
+    def test_locked_book_checked_before_merge(self):
+        """写表前先检查文件是否被占用：占位时直接报错，不进入写表流程"""
+        self.prepare()
+        with mock.patch.object(merge_roi, "_assert_book_writable",
+                               side_effect=RuntimeError("核算表正被其他程序占用")) as m:
+            with self.assertRaises(RuntimeError) as ctx:
+                self.run_it()
+        self.assertIn("占用", str(ctx.exception))
+        m.assert_called_once()
+        # 仅校验（save=False）不做占用检查
+        with mock.patch.object(merge_roi, "_assert_book_writable") as m2:
+            merge_roi.run_merge(
+                self.cfg, "2026-11-02", "2026-11-08", "2026-10-10", "2026-11-08",
+                book_path=self.book, week_csv=self.week_csv, range_csv=self.range_csv,
+                syt_week=self.syt_week, syt_range=self.syt_range,
+                backup=False, save=False, logger=lambda _m: None)
+        m2.assert_not_called()
+
+    def test_failed_check_returns_error(self):
+        """自检失败时不保存，并在结果里给出失败原因"""
+        self.prepare()
+        wb = load_workbook(self.book)
+        wb["1"]["AY4"] = "=退款率!K2"
+        wb.save(self.book)
+        wb.close()
+        res = self.run_it()
+        self.assertFalse(res["saved"])
+        self.assertTrue(res["error"])
+        self.assertIn("自检未通过", res["error"])
 
     def test_overwrite_existing_period(self):
         self.prepare()

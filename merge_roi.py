@@ -61,6 +61,19 @@ def _norm_ref(v) -> str:
     return str(v or "").replace("$", "").replace(" ", "").replace("'", "")
 
 
+def _assert_book_writable(path: Path) -> None:
+    """写表前检查文件是否被 WPS/Excel 占用：被占用时以写方式打开会失败"""
+    try:
+        with path.open("r+b"):
+            pass
+    except PermissionError:
+        raise RuntimeError(
+            f"核算表「{path.name}」正被其他程序占用（WPS/Excel 已打开），请先关闭该文件再写表") from None
+    except OSError as e:
+        raise RuntimeError(
+            f"核算表「{path.name}」无法写入（{type(e).__name__}: {e}），请关闭 WPS/Excel 后重试") from None
+
+
 def _copy_style(dst, src) -> None:
     if not src.has_style:
         return
@@ -255,6 +268,8 @@ def run_merge(cfg: dict, start: str, end: str, range_start: str, range_end: str,
 
     if not book or not Path(book).exists():
         raise FileNotFoundError(f"核算表不存在: {book}")
+    if save:
+        _assert_book_writable(Path(book))
     if not items:
         for label, p in (("本周 products.csv", week_csv), ("30日 products.csv", range_csv),
                          ("生意通周文件", syt_week), ("生意通30日文件", syt_range)):
@@ -486,18 +501,21 @@ def run_merge(cfg: dict, start: str, end: str, range_start: str, range_end: str,
                + (f"  {c['detail']}" if c.get("detail") else ""))
     logger(f"[roi] 自检 {passed}/{len(checks)} 项通过")
     saved = False
+    error = ""
     if ok and save:
         try:
             wb.save(book)
             saved = True
             logger(f"[roi] 已保存: {book}")
         except PermissionError:
-            logger("[roi] 保存失败：文件被占用，请先关闭 WPS/Excel")
+            error = "核算表正被其他程序占用（WPS/Excel），保存失败，请关闭文件后重试"
+            logger(f"[roi] {error}")
     elif ok:
         logger("[roi] 仅校验（未保存）")
     else:
         fails = "、".join(c["name"] for c in checks if not c["ok"])
         logger(f"[roi] 自检未通过，未保存；失败项: {fails}")
+        error = error or f"自检未通过，未写入（失败项：{fails}）"
     logger(f"[roi] 写表结果：{'已保存' if saved else '未保存'}（自检 {passed}/{len(checks)} 通过）")
 
     return {
@@ -513,6 +531,7 @@ def run_merge(cfg: dict, start: str, end: str, range_start: str, range_end: str,
         "total_gmv30": round(sum(thirty[p][1] for p, _n in products), 2),
         "checks": checks,
         "warnings": warnings,
+        "error": error or None,
         "saved": saved,
         "overwritten": bool(dup),
         "id_mismatches": align_issues,
