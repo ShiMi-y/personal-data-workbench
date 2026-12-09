@@ -43,7 +43,7 @@ else:
     BUNDLE_DIR = BASE
 
 CONFIG_PATH = BASE / "config.json"
-APP_VERSION = "1.5.15"
+APP_VERSION = "1.5.16"
 # 版本文件默认放在 WebDAV 的 /kuaishou/ 子目录下；旧默认值（/version.json）在加载配置时自动迁移
 DEFAULT_DAV_PATH = "/kuaishou/version.json"
 LEGACY_DAV_PATHS = ("/version.json",)
@@ -169,6 +169,7 @@ def load_config(path: Path | None = None) -> dict:
     cfg.setdefault("update_github_mirror_enabled", False)
     cfg.setdefault("update_github_mirror", "https://ghproxy.net/")
     cfg.setdefault("update_proxy", "")
+    cfg.setdefault("update_site_url", "")
     cfg.setdefault("update_delta_prefer", True)
     cfg.setdefault("update_auto_check", True)
     cfg.setdefault("update_check_interval_hours", 2)

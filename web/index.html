@@ -1211,6 +1211,7 @@ details.cfgfold summary .hint { margin-top: 0; font-weight: 400; }
           <label>更新源</label>
           <select id="cfgUpdateSource">
             <option value="github">GitHub Release</option>
+            <option value="site">网站（version.json，HTTP）</option>
             <option value="webdav">WebDAV（在设置里填连接）</option>
             <option value="webdav_private">私有 WebDAV（用程序目录密文文件）</option>
           </select>
@@ -1242,6 +1243,11 @@ details.cfgfold summary .hint { margin-top: 0; font-weight: 400; }
             <span class="hint" id="speedHint" style="margin-top:0"></span>
           </div>
           <span class="hint">勾选后仅升级包下载拼接镜像前缀，检查更新仍直连 api.github.com；测速各取样最多 8 秒 / 12MB</span>
+        </div>
+        <div class="field wide" id="siteUpdateBox" style="display:none">
+          <label>网站更新源地址</label>
+          <input type="text" id="cfgUpdateSiteUrl" placeholder="https://xxx.traesite.cn/" />
+          <span class="hint" style="margin-top:4px">填写更新站根地址（不带 /version.json）。程序会读取该地址下的 version.json，并从其中的 download 地址下载升级包。</span>
         </div>
         <div class="field wide" id="davUpdateBox" style="display:none">
           <label>WebDAV 连接（地址 / 账号 / 密码，仅保存在本机加密文件，不进安装包）</label>
@@ -1673,6 +1679,7 @@ async function loadConfig() {
     $('#cfgVersion').value = c.version || '1.0.0';
     $('#cfgUpdateSource').value = c.update_source || 'github';
     $('#cfgUpdateRepo').value = c.update_repo || '';
+    $('#cfgUpdateSiteUrl').value = c.update_site_url || '';
     $('#cfgGhMirror').checked = !!c.update_github_mirror_enabled;
     $('#cfgGhMirrorUrl').value = c.update_github_mirror || 'https://ghproxy.net/';
     $('#cfgUpdateProxy').value = c.update_proxy || '';
@@ -1748,6 +1755,7 @@ async function saveConfig() {
     update_auto_check: $('#cfgUpdateAutoCheck').checked,
     update_check_interval_hours: Number($('#cfgUpdateCheckHours').value),
     update_webdav_path: $('#cfgDavPath').value.trim(),
+    update_site_url: $('#cfgUpdateSiteUrl').value.trim(),
     auto_backup: $('#cfgAutoBackup').checked,
     backup_limit: Number($('#cfgBackupLimit').value),
     realtime_auto_refresh: $('#rtAutoChk').checked,
@@ -1797,6 +1805,7 @@ async function runSpeedTest() {
 function toggleUpdateSource() {
   const src = $('#cfgUpdateSource').value;
   $('#ghUpdateBox').style.display = src === 'github' ? '' : 'none';
+  $('#siteUpdateBox').style.display = src === 'site' ? '' : 'none';
   $('#davUpdateBox').style.display = src === 'webdav' ? '' : 'none';
   $('#davPrivateBox').style.display = src === 'webdav_private' ? '' : 'none';
   $('#davPathBox').style.display = (src === 'webdav' || src === 'webdav_private') ? '' : 'none';

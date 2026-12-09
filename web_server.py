@@ -324,6 +324,43 @@ def _persist_config(cfg: dict):
         CFG.update(cfg)
 
 
+UPDATE_SOURCE_FLAG = kx.BASE / "switch_update_source.flag"
+
+
+def _apply_update_source_flag():
+    """一次性切换标志：程序目录存在 switch_update_source.flag 时把更新源改为网站
+
+    标志文件内容为站点根地址（空则沿用已配置的 update_site_url）。
+    切换成功后删除标志，避免每次启动重复处理。
+    """
+    p = UPDATE_SOURCE_FLAG
+    if not p.exists():
+        return
+    try:
+        url = p.read_text(encoding="utf-8").strip()
+    except OSError as e:
+        print(f"[update] 读取更新源切换标志失败: {e}")
+        return
+    cfg = dict(CFG)
+    if url:
+        if not re.match(r"^https?://", url, re.I):
+            print(f"[update] 切换标志里的地址不是 http(s)，忽略: {url}")
+            return
+        cfg["update_source"] = "site"
+        cfg["update_site_url"] = url.rstrip("/")
+    elif cfg.get("update_site_url"):
+        cfg["update_source"] = "site"
+    else:
+        print("[update] 切换标志为空且未配置网站地址，忽略")
+        return
+    try:
+        _persist_config(cfg)
+        p.unlink()
+        print(f"[update] 已按切换标志把更新源改为网站: {cfg.get('update_site_url')}")
+    except OSError as e:
+        print(f"[update] 保存配置或删除标志失败: {e}")
+
+
 def _login_accounts_public(cfg: dict) -> list[dict]:
     """账号列表（密码不返回，只标记是否已设置）"""
     out = []
@@ -538,7 +575,7 @@ def pick_directory(current: str = "") -> str:
 CONFIG_KEYS = ("headless", "date_offset_days", "page_size",
                "manual_login_timeout", "filter_by_excel",
                "auto_backup", "backup_limit", "version", "update_repo",
-               "update_source", "update_webdav_path",
+               "update_source", "update_webdav_path", "update_site_url",
                "update_github_mirror_enabled", "update_github_mirror", "update_proxy",
                "update_delta_prefer", "update_auto_check", "update_check_interval_hours",
                "realtime_auto_refresh", "realtime_interval_minutes",
@@ -921,9 +958,14 @@ def api_save_config(body: dict) -> dict:
         cfg["update_repo"] = repo
     if "update_source" in body:
         src = str(body.get("update_source") or "github").strip().lower()
-        if src not in ("github", "webdav", "webdav_private"):
-            raise ValueError("更新源只能是 github / webdav / webdav_private")
+        if src not in ("github", "webdav", "webdav_private", "site"):
+            raise ValueError("更新源只能是 github / webdav / webdav_private / site")
         cfg["update_source"] = src
+    if "update_site_url" in body:
+        site = str(body.get("update_site_url") or "").strip()
+        if site and not re.match(r"^https?://", site, re.I):
+            raise ValueError("网站更新源地址需以 http:// 或 https:// 开头")
+        cfg["update_site_url"] = site.rstrip("/")
     if "update_webdav_path" in body:
         dav_path = str(body.get("update_webdav_path") or kx.DEFAULT_DAV_PATH).strip() or kx.DEFAULT_DAV_PATH
         if not (dav_path.startswith("/") or re.match(r"^https?://", dav_path, re.I)):
@@ -1842,13 +1884,77 @@ def api_webdav_test(source: str | None = None) -> dict:
         return {"ok": True, "status": r.status}
 
 
+def _site_release(cfg: dict) -> dict:
+    """从更新站读取 version.json（普通 HTTP，无需认证）"""
+    base = str(cfg.get("update_site_url") or "").strip().rstrip("/")
+    if not base:
+        raise UpdateError("未配置网站更新源地址", source="site", url="",
+                          hint="在设置页「网站更新源地址」填写站点根地址，例如 https://xxx.traesite.cn/")
+    if not re.match(r"^https?://", base, re.I):
+        raise UpdateError("网站更新源地址需以 http:// 或 https:// 开头",
+                          source="site", url=base)
+    url = base + "/version.json"
+    print(f"[update] 网站请求: {url}")
+    started = time.time()
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "kuaishou-roi-workbench",
+                                                   "Cache-Control": "no-cache"})
+        with _update_opener(cfg).open(req, timeout=30) as r:
+            raw = r.read()
+            ctype = str(r.headers.get("Content-Type") or "")
+    except urllib.error.HTTPError as e:
+        body = _error_body(e)
+        hint = "确认站点已部署、地址正确，且 version.json 可访问"
+        _log_http_failure("网站 ", url, e.code, str(e.reason), body, hint,
+                          time.time() - started, "site")
+        raise UpdateError(f"更新站返回 HTTP {e.code} {e.reason}", source="site",
+                          url=url, status=e.code, detail=body, hint=hint) from e
+    except urllib.error.URLError as e:
+        msg = _log_network_failure("网站 ", url, e.reason, time.time() - started, "site")
+        raise UpdateError(msg, source="site", url=url, detail=str(e.reason),
+                          hint="确认这台设备能访问该站点地址") from e
+    try:
+        info = json.loads(raw.decode("utf-8", "replace"))
+    except Exception as e:  # noqa: BLE001
+        preview = " ".join(raw[:300].decode("utf-8", "replace").split())
+        raise UpdateError(f"版本文件不是合法 JSON（{url}，Content-Type={ctype or '未知'}）",
+                          source="site", url=url, detail=preview,
+                          hint="确认站点 /version.json 正常返回 JSON") from e
+    print(f"[update] 网站成功: version={info.get('version')} 用时 {time.time() - started:.1f}s")
+    dl = str(info.get("download") or info.get("url") or "").strip()
+    if dl and not re.match(r"^https?://", dl, re.I):
+        dl = base + "/" + dl.lstrip("/")
+    delta = info.get("delta") if isinstance(info.get("delta"), dict) else None
+    if delta:
+        d_dl = str(delta.get("download") or delta.get("url") or "").strip()
+        if d_dl and not re.match(r"^https?://", d_dl, re.I):
+            d_dl = base + "/" + d_dl.lstrip("/")
+        raw_from = delta.get("from")
+        if isinstance(raw_from, list):
+            from_spec = [str(x).strip().lstrip("vV") for x in raw_from if str(x).strip()]
+        else:
+            from_spec = str(raw_from or "").strip().lstrip("vV")
+        delta = {"from": from_spec,
+                 "download": d_dl,
+                 "size": delta.get("size"),
+                 "sha256": str(delta.get("sha256") or "").strip()}
+    return {
+        "version": str(info.get("version") or "").strip().lstrip("vV"),
+        "notes": str(info.get("notes") or "")[:2000],
+        "download": dl,
+        "size": info.get("size"),
+        "sha256": str(info.get("sha256") or "").strip(),
+        "delta": delta,
+    }
+
+
 def _update_info(cfg: dict) -> dict:
     cur = str(cfg.get("version") or "1.0.0")
     src = str(cfg.get("update_source") or "github").strip().lower()
-    if src not in ("github", "webdav", "webdav_private"):
+    if src not in ("github", "webdav", "webdav_private", "site"):
         src = "github"
-    if src in ("webdav", "webdav_private"):
-        rel = _dav_release(cfg)
+    if src in ("webdav", "webdav_private", "site"):
+        rel = _dav_release(cfg) if src != "site" else _site_release(cfg)
         latest = rel["version"]
         dl = rel["download"]
         asset = ({"name": dl.rsplit("/", 1)[-1] or "update.zip", "size": rel.get("size"),
@@ -1919,6 +2025,8 @@ def api_update_check() -> dict:
     src = str(cfg.get("update_source") or "github").strip().lower()
     if src in ("webdav", "webdav_private"):
         target = f"path={cfg.get('update_webdav_path') or kx.DEFAULT_DAV_PATH}"
+    elif src == "site":
+        target = f"url={cfg.get('update_site_url') or '(未配置)'}"
     else:
         target = f"repo={cfg.get('update_repo') or '(未配置)'}"
     print(f"[update] 开始检查更新: source={src} {target} current={cfg.get('version')} "
@@ -2056,6 +2164,9 @@ def _download(cfg: dict, url: str, dst: Path, logger, on_progress=None, total_hi
         req = urllib.request.Request(_dav_url(conf, url),
                                      headers={"User-Agent": "kuaishou-roi-workbench"})
         resp = opener.open(req, timeout=120)
+    elif src == "site":
+        req = urllib.request.Request(url, headers={"User-Agent": "kuaishou-roi-workbench"})
+        resp = _update_opener(cfg).open(req, timeout=120)
     else:
         direct_url = url
         url = _mirror_url(cfg, url)
@@ -3427,6 +3538,7 @@ def main():
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--no-tray", action="store_true", help="不显示托盘图标（前台调试用）")
     args = ap.parse_args()
+    _apply_update_source_flag()
 
     web = CFG.get("web") or {}
     host = args.host or web.get("host", "127.0.0.1")
