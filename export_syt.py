@@ -412,7 +412,13 @@ def run_one(ctx, dc: Page, mode: str, start: date, end: date, out_dir: Path,
     close_guide(page, logger)
     pick_self(page, logger)
     if mode == "week":
-        pick_week(page, start, logger)
+        try:
+            pick_week(page, start, logger)
+        except Exception as exc:  # noqa: BLE001
+            # 平台「自然周」面板偶尔只能选到周一~周六，改用自定义区间选满整周
+            logger(f"[syt] 自然周选择失败（{exc}），回退「自定义」区间 "
+                   f"{start.isoformat()}~{end.isoformat()}")
+            pick_range(page, start, end, logger)
     else:
         try:
             pick_range(page, start, end, logger)
