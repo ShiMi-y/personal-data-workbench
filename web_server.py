@@ -2154,6 +2154,32 @@ def api_update_speedtest() -> dict:
     return {"asset": asset.get("name"), "size": asset.get("size"), "results": results}
 
 
+def _open_update_url(cfg: dict, req: urllib.request.Request, logger=print,
+                     timeout: int = 120):
+    """打开升级包下载请求：显式代理优先，未配置时直连优先、系统代理兜底
+
+    国内网络下直连与系统代理的可用性经常互换：只走系统代理时，代理握手被断会整次升级失败；
+    只走直连时，GitHub 又可能连不上。两条通道都试一遍再报错。
+    """
+    proxy = str(cfg.get("update_proxy") or "").strip()
+    if proxy:
+        return _update_opener(cfg).open(req, timeout=timeout)
+    try:
+        logger("[update] 下载尝试：直连")
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({})).open(req, timeout=min(timeout, 30))
+    except Exception as e:  # noqa: BLE001
+        logger(f"[update] 直连失败（{type(e).__name__}: {str(e)[:120]}），改用系统代理重试")
+    try:
+        logger("[update] 下载尝试：系统代理")
+        return urllib.request.build_opener().open(req, timeout=timeout)
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(
+            f"下载升级包失败：直连与系统代理均不可用（{type(e).__name__}: {e}）；"
+            "可在设置里填写「更新代理」，或改用镜像 / WebDAV 更新源"
+        ) from e
+
+
 def _download(cfg: dict, url: str, dst: Path, logger, on_progress=None, total_hint=None) -> dict:
     """下载升级包；on_progress 回调带 downloaded/total/speed/percent（用于网页进度条）"""
     logger("[update] 开始下载升级包…")
@@ -2177,7 +2203,7 @@ def _download(cfg: dict, url: str, dst: Path, logger, on_progress=None, total_hi
         if token:
             req.add_header("Authorization", f"Bearer {token}")
             req.add_header("Accept", "application/octet-stream")
-        resp = _update_opener(cfg).open(req, timeout=120)
+        resp = _open_update_url(cfg, req, logger)
 
     def emit(**kw):
         if on_progress:
